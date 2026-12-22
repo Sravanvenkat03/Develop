@@ -1,0 +1,43 @@
+name: Claude Auto-fix CI Failures
+
+# When CI fails on a branch Claude opened (ticket/*), ask Claude to diagnose
+# the failure from the logs and push a fix, instead of leaving a red PR for
+# a human to pick up.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+jobs:
+  fix:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'ticket/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_branch }}
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            The CI workflow failed on this branch (run id
+            ${{ github.event.workflow_run.id }}). Use `gh run view
+            ${{ github.event.workflow_run.id }} --log-failed` to see what
+            failed, diagnose the root cause, fix it (including the tests if
+            they were wrong), confirm the tests pass locally, then commit and
+            push the fix to this same branch. If the same failure has already
+            been attempted and fixed twice before without success, instead
+            leave a comment on the pull request explaining what is failing
+            and why you could not resolve it, and do not push further
+            speculative changes.
+          claude_args: |
+            --max-turns 40

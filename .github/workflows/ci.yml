@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # --- Node.js ---------------------------------------------------------
+      - if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - if: hashFiles('package.json') != ''
+        run: npm ci
+      - if: hashFiles('package.json') != ''
+        run: npm test --if-present
+      - if: hashFiles('package.json') != ''
+        run: npm run lint --if-present
+
+      # --- Python ------------------------------------------------------------
+      - if: hashFiles('pyproject.toml', 'requirements.txt') != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: hashFiles('requirements.txt') != ''
+        run: pip install -r requirements.txt
+      - if: hashFiles('pyproject.toml') != ''
+        run: pip install .
+      - if: hashFiles('pyproject.toml', 'requirements.txt') != ''
+        run: pytest
+
+      # --- Go ------------------------------------------------------------
+      - if: hashFiles('go.mod') != ''
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: hashFiles('go.mod') != ''
+        run: go test ./...
+
+      - if: hashFiles('package.json', 'pyproject.toml', 'requirements.txt', 'go.mod') == ''
+        run: echo "No recognized stack found yet - add your test command(s) to this workflow."

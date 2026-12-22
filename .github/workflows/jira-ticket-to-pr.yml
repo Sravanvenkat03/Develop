@@ -1,0 +1,109 @@
+name: Jira Ticket to PR
+
+# Fired by a Jira Automation rule ("Send web request") when a ticket is moved
+# to the trigger status/label. See docs/SDLC.md for the exact rule setup.
+#
+# POST https://api.github.com/repos/<owner>/<repo>/dispatches
+# {
+#   "event_type": "jira-ticket-ready",
+#   "client_payload": {
+#     "key": "PROJ-123",
+#     "summary": "Short ticket title",
+#     "description": "Full description / acceptance criteria",
+#     "url": "https://your-domain.atlassian.net/browse/PROJ-123"
+#   }
+# }
+#
+# Can also be run by hand from the Actions tab (workflow_dispatch) to test
+# the pipeline without touching Jira.
+on:
+  repository_dispatch:
+    types: [jira-ticket-ready]
+  workflow_dispatch:
+    inputs:
+      key:
+        description: "Ticket key (e.g. PROJ-123)"
+        required: true
+      summary:
+        description: "Ticket summary / title"
+        required: true
+      description:
+        description: "Ticket description / acceptance criteria"
+        required: false
+        default: ""
+      url:
+        description: "Link back to the ticket"
+        required: false
+        default: ""
+
+jobs:
+  implement:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      TICKET_KEY: ${{ github.event.client_payload.key || github.event.inputs.key }}
+      TICKET_SUMMARY: ${{ github.event.client_payload.summary || github.event.inputs.summary }}
+      TICKET_DESCRIPTION: ${{ github.event.client_payload.description || github.event.inputs.description }}
+      TICKET_URL: ${{ github.event.client_payload.url || github.event.inputs.url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Derive branch name
+        id: branch
+        run: |
+          slug=$(echo "$TICKET_SUMMARY" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-40)
+          echo "name=ticket/${TICKET_KEY}-${slug}" >> "$GITHUB_OUTPUT"
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            Implement the following Jira ticket in this repository, following
+            CLAUDE.md and the sdlc-ticket-implementer skill.
+
+            Ticket: ${{ env.TICKET_KEY }}
+            Link: ${{ env.TICKET_URL }}
+            Summary: ${{ env.TICKET_SUMMARY }}
+            Description / acceptance criteria:
+            ${{ env.TICKET_DESCRIPTION }}
+
+            Steps:
+            1. Create and switch to branch `${{ steps.branch.outputs.name }}`.
+            2. Implement the change, adding or updating tests that cover it.
+            3. Run the project's test suite and lint/typecheck; fix failures
+               before continuing.
+            4. Commit with a message starting with `${{ env.TICKET_KEY }}: `.
+            5. Push the branch and open a pull request (`gh pr create`) titled
+               `${{ env.TICKET_KEY }}: ${{ env.TICKET_SUMMARY }}`, using the
+               repo's pull request template, linking back to ${{ env.TICKET_URL }},
+               and labeled `claude-authored`.
+            6. If you cannot complete the ticket, open the PR as a draft and
+               explain what is missing and why in the PR description.
+          claude_args: |
+            --max-turns 60
+
+      - name: Comment back on the Jira ticket
+        if: ${{ secrets.JIRA_BASE_URL != '' }}
+        env:
+          JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+          JIRA_EMAIL: ${{ secrets.JIRA_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pr_url=$(gh pr list --head "${{ steps.branch.outputs.name }}" --json url --jq '.[0].url')
+          if [ -z "$pr_url" ]; then
+            echo "No PR found for branch ${{ steps.branch.outputs.name }}, skipping Jira comment."
+            exit 0
+          fi
+          curl --fail --silent --show-error \
+            --user "${JIRA_EMAIL}:${JIRA_API_TOKEN}" \
+            -X POST "${JIRA_BASE_URL}/rest/api/3/issue/${TICKET_KEY}/comment" \
+            -H 'Content-Type: application/json' \
+            --data "{\"body\":{\"type\":\"doc\",\"version\":1,\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Claude opened a pull request: ${pr_url}\"}]}]}}"
